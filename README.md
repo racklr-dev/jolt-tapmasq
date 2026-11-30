@@ -13,7 +13,7 @@ except DNS to the resolver and allow-listed CIDRs.
 
 - `ip`, `sysctl`, `nft`, `iptables`, `dnsmasq` on the host
 - `sudo` (every state-changing call runs through it)
-- [jolt](https://github.com/jolt-lang/jolt) 0.8.28+ to run the tests
+- [jolt](https://github.com/jolt-lang/jolt) 0.8.32+ to run the tests
 
 ## Build
 
