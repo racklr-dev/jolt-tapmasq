@@ -75,6 +75,14 @@
              (str "[ -f " pid-file " ] && sudo kill \"$(cat " pid-file ")\" 2>/dev/null; true"))
    :stopped))
 
+(defn dnsmasq-reload!
+  "SIGHUP a running dnsmasq so it re-reads its config file (live domain-gating
+  changes take effect without a restart)."
+  [pid-file]
+  (shell/sh "sudo" "bash" "-c"
+            (str "[ -f " pid-file " ] && sudo kill -HUP \"$(cat " pid-file ")\" 2>/dev/null; true"))
+  :reloaded)
+
 (defn dnsmasq-start!
   "Start one dnsmasq instance with a config file. Several instances can
   coexist as long as each binds its own interface; this kills only a stale
@@ -169,6 +177,34 @@
       (sudo "iptables" "-t" "nat" "-D" "POSTROUTING" "-s" subnet
             "-o" egress-iface "-j" "MASQUERADE")))
   :disabled)
+
+(defn egress-allow!
+  "Live-add {:domain s :port n} to a running VM's default-deny egress without a
+  reboot — the HITL 'allow' behind a failed network request. cfg is the full
+  net-up! state (see jolt.microvm.net): :interface :subnet-cidr :range-start
+  :range-end :dns :upstream :config-file :pid-file :rules-file :table :subnet
+  :egress-iface :allow-domains :allow-ports :allow-cidrs. Rewrites the dnsmasq
+  domain-gating config + reloads it, enables NAT + the default-deny table on
+  first use (both idempotent), and re-applies the nftables allow-port set.
+  Returns the updated {:allow-domains .. :allow-ports ..}."
+  [cfg {:keys [domain port]}]
+  (let [domains (vec (distinct (conj (vec (:allow-domains cfg)) domain)))
+        ports   (vec (distinct (conj (vec (:allow-ports cfg)) (long port))))
+        {:keys [interface subnet-cidr range-start range-end dns upstream
+                config-file pid-file rules-file table subnet egress-iface
+                allow-cidrs]} cfg]
+    (spit config-file
+          (dnsmasq-config {:interface interface :subnet-cidr subnet-cidr
+                           :range-start range-start :range-end range-end
+                           :dns dns :upstream upstream
+                           :allow-domains domains}))
+    (dnsmasq-reload! pid-file)
+    (ip-forward! true)
+    (nat-enable! subnet egress-iface)
+    (nftables-apply! {:table table :subnet subnet :dns dns
+                      :allow-cidrs allow-cidrs :allow-ports ports
+                      :rules-file rules-file})
+    {:allow-domains domains :allow-ports ports}))
 
 ;; --- AdGuard ---------------------------------------------------------------
 (defn adguard-allowlist
