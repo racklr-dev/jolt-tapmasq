@@ -4,7 +4,8 @@
 ;; except DNS to the resolver and allow-listed CIDRs.
 (ns jolt.tapmasq
   (:require [clojure.java.shell :as shell]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [jolt.tapmasq.config :as config]))
 
 (defn- sudo [& args]
   (let [r (apply shell/sh "sudo" args)]
@@ -44,28 +45,7 @@
   :ok)
 
 ;; --- dnsmasq ---------------------------------------------------------------
-(defn dnsmasq-config
-  "The dhcpd.conf we own: DHCP on the TAP, default route to the host TAP IP,
-  and DNS pointed at the allow-list resolver (AdGuard). opts: :interface
-  :subnet-cidr (host side) :range-start :range-end :dns, and optionally
-  :upstream (a resolver dnsmasq forwards queries to; omit to stay DHCP-only),
-  :allow-domains (domain allow-list — when present, dnsmasq forwards only those
-  domains and their subdomains upstream and sinkholes everything else, so DNS
-  itself becomes the domain gate)."
-  [{:keys [interface subnet-cidr range-start range-end dns upstream allow-domains]}]
-  (let [host-ip (first (str/split subnet-cidr #"/"))]
-    (str "interface=" interface "\n"
-         "bind-interfaces\n"
-         "except-interface=lo\n"
-         "dhcp-range=" range-start "," range-end ",255.255.255.0,12h\n"
-         "dhcp-option=3," host-ip "\n"
-         "dhcp-option=6," dns "\n"
-         "no-resolv\n"
-         (if (seq allow-domains)
-           (str (apply str (for [d allow-domains]
-                             (str "server=/" d "/" upstream "\n")))
-                "address=/#/0.0.0.0\n")
-           (when upstream (str "server=" upstream "\n"))))))
+(def dnsmasq-config config/dnsmasq-config)
 
 (defn dnsmasq-stop!
   "Stop one dnsmasq instance by pid-file (when given), else every dnsmasq."
@@ -188,17 +168,22 @@
   first use (both idempotent), and re-applies the nftables allow-port set.
   Returns the updated {:allow-domains .. :allow-ports ..}."
   [cfg {:keys [domain port]}]
-  (let [domains (vec (distinct (conj (vec (:allow-domains cfg)) domain)))
+  (let [domains (config/allow-domain-set (:allow-domains cfg) domain)
         ports   (vec (distinct (conj (vec (:allow-ports cfg)) (long port))))
         {:keys [interface subnet-cidr range-start range-end dns upstream
-                config-file pid-file rules-file table subnet egress-iface
-                allow-cidrs]} cfg]
+                config-file pid-file lease-file log-file
+                rules-file table subnet egress-iface allow-cidrs]} cfg]
     (spit config-file
           (dnsmasq-config {:interface interface :subnet-cidr subnet-cidr
                            :range-start range-start :range-end range-end
                            :dns dns :upstream upstream
                            :allow-domains domains}))
-    (dnsmasq-reload! pid-file)
+    ;; restart, not SIGHUP: dnsmasq's SIGHUP only re-reads /etc/hosts + lease
+    ;; files, NOT the main config's server=/address= domain-gating — so a
+    ;; SIGHUP-reload leaves the newly-allow'd domain sinkholed. A restart
+    ;; re-reads the config file and applies the new allow-list.
+    (dnsmasq-start! {:config-file config-file :pid-file pid-file
+                     :lease-file lease-file :log-file log-file})
     (ip-forward! true)
     (nat-enable! subnet egress-iface)
     (nftables-apply! {:table table :subnet subnet :dns dns
