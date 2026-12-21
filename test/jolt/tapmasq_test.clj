@@ -31,7 +31,7 @@
   (assert (str/includes? cfg "no-resolv")))
 
 ;; --- lease-ip --------------------------------------------------------------
-(let [f "/tmp/jolt-tapmasq-test.leases"]
+(let [f (str (System/getProperty "java.io.tmpdir") "/jolt-tapmasq-test.leases")]
   (spit f (str "0 02:00:00:00:00:01 192.168.44.17 guest1 *\n"))
   (assert (= "192.168.44.17" (net/lease-ip f "02:00:00:00:00:01")))
   (assert (nil? (net/lease-ip f "02:00:00:00:00:99")))
